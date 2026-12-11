@@ -1,0 +1,78 @@
+name: travel_planner
+
+services:
+  # PostgreSQL database service with persistent volume and automatic schema init
+  postgres:
+    image: postgres:16-alpine
+    container_name: travel_planner_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes: ["pgdata:/var/lib/postgresql/data", "./docs/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro", "./migrations/001_location_version.sql:/docker-entrypoint-initdb.d/02_location_version.sql:ro"]
+    ports: ["${DB_PORT:-5432}:5432"]
+    networks: ["travel_planner_network"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+    security_opt: ["no-new-privileges:true"]
+
+  # FastAPI web application service running as non-root user
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: travel_planner_api
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      PORT: ${APP_PORT:-8000}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports: ["${APP_PORT:-8000}:8000"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: ["travel_planner_network"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 128M
+    read_only: true
+    tmpfs: ["/tmp"]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  pgdata:
+    driver: local
+
+networks:
+  travel_planner_network:
+    driver: bridge
