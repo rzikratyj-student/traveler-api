@@ -1,17 +1,18 @@
 name: travel_planner
 
 services:
-  # PostgreSQL database service with persistent volume and automatic schema init
+  # PostgreSQL Publisher (Master)
   postgres:
     image: postgres:16-alpine
     container_name: travel_planner_db
     restart: unless-stopped
+    command: ["postgres", "-c", "listen_addresses=*", "-c", "wal_level=logical", "-c", "max_replication_slots=10", "-c", "max_wal_senders=10", "-c", "max_logical_replication_workers=4", "-c", "max_worker_processes=10"]
     environment:
       POSTGRES_DB: ${DB_NAME}
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
-    volumes: ["pgdata:/var/lib/postgresql/data", "./docs/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro", "./migrations/001_location_version.sql:/docker-entrypoint-initdb.d/02_location_version.sql:ro"]
-    ports: ["${DB_PORT:-5432}:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data", "./db/migrations:/docker-entrypoint-migrations:ro", "./db/replications/publisher:/docker-entrypoint-replications:ro", "./db/replications/common:/docker-entrypoint-initdb.d:ro"]
+    ports: ["5432:5432"]
     networks: ["travel_planner_network"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
@@ -29,7 +30,38 @@ services:
           memory: 256M
     security_opt: ["no-new-privileges:true"]
 
-  # FastAPI web application service running as non-root user
+  # PostgreSQL Subscriber (Slave Replica)
+  postgres_sub:
+    image: postgres:16-alpine
+    container_name: travel_planner_replica
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes: ["pgdata_replica:/var/lib/postgresql/data", "./db/migrations:/docker-entrypoint-migrations:ro", "./db/replications/subscriber:/docker-entrypoint-replications:ro", "./db/replications/common:/docker-entrypoint-initdb.d:ro"]
+    ports: ["55432:5432"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: ["travel_planner_network"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+    security_opt: ["no-new-privileges:true"]
+
+  # FastAPI Web Application Service
   web:
     build:
       context: .
@@ -71,6 +103,8 @@ services:
 
 volumes:
   pgdata:
+    driver: local
+  pgdata_replica:
     driver: local
 
 networks:
