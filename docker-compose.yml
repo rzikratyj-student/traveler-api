@@ -1,12 +1,12 @@
 name: travel_planner
 
 services:
-  # PostgreSQL Publisher (Master)
+  # PostgreSQL Primary (Master)
   postgres:
     image: postgres:16-alpine
     container_name: travel_planner_db
     restart: unless-stopped
-    command: ["postgres", "-c", "listen_addresses=*", "-c", "wal_level=logical", "-c", "max_replication_slots=10", "-c", "max_wal_senders=10", "-c", "max_logical_replication_workers=4", "-c", "max_worker_processes=10"]
+    command: ["postgres", "-c", "listen_addresses=*", "-c", "wal_level=replica", "-c", "max_wal_senders=10", "-c", "max_replication_slots=10", "-c", "hot_standby=on"]
     environment:
       POSTGRES_DB: ${DB_NAME}
       POSTGRES_USER: ${DB_USER}
@@ -30,16 +30,13 @@ services:
           memory: 256M
     security_opt: ["no-new-privileges:true"]
 
-  # PostgreSQL Subscriber (Slave Replica)
+  # PostgreSQL Physical Standby (Hot Standby Replica via pg_basebackup)
   postgres_sub:
     image: postgres:16-alpine
     container_name: travel_planner_replica
     restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${DB_NAME}
-      POSTGRES_USER: ${DB_USER}
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
-    volumes: ["pgdata_replica:/var/lib/postgresql/data", "./db/migrations:/docker-entrypoint-migrations:ro", "./db/replications/subscriber:/docker-entrypoint-replications:ro", "./db/replications/common:/docker-entrypoint-initdb.d:ro"]
+    entrypoint: ["sh", "-c", "if [ ! -s /var/lib/postgresql/data/PG_VERSION ]; then until pg_isready -h postgres -p 5432 -U travel; do sleep 1; done; rm -rf /var/lib/postgresql/data/*; PGPASSWORD=replicator_pass pg_basebackup -h postgres -p 5432 -U replicator -D /var/lib/postgresql/data -Fp -Xs -P -R; chown -R postgres:postgres /var/lib/postgresql/data; chmod 0700 /var/lib/postgresql/data; fi; exec docker-entrypoint.sh postgres -c hot_standby=on"]
+    volumes: ["pgdata_replica:/var/lib/postgresql/data"]
     ports: ["55432:5432"]
     depends_on:
       postgres:
